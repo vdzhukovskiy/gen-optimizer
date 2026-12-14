@@ -1,0 +1,6 @@
+{
+    "max_ratio": 0.97,
+    "max_deviation_m": 14,
+    "budget": 8,
+    "max_tolerance_m": 400
+}

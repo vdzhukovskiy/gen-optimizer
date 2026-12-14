@@ -24,6 +24,17 @@ target_link_libraries(coverage-checks PRIVATE optimizer-ui coverage GDAL::GDAL G
 add_dependencies(coverage-checks publish-coverage)
 add_test(NAME coverage-checks COMMAND coverage-checks $<TARGET_FILE:publish-coverage>)
 
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME comparison-checks COMMAND ${Python3_EXECUTABLE} -B
+        ${CMAKE_CURRENT_SOURCE_DIR}/compare_vermont_checks.py)
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_link_options(coverage-checks PRIVATE "LINKER:--wrap=GEOSCoverageSimplifyVW_r")
+    target_compile_definitions(coverage-checks PRIVATE TEST_GEOS_FAILURE)
+endif()
+
 set_tests_properties(cancellation-checks coverage-checks PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 get_property(project_tests DIRECTORY PROPERTY TESTS)
 set_tests_properties(${project_tests} PROPERTIES TIMEOUT 60)

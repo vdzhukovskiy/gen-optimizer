@@ -20,12 +20,12 @@ Profile readProfile(const QString &path)
 {
    QFile file(path);
    if (!file.open(QIODevice::ReadOnly))
-      throw std::runtime_error("Cannot open profile");
+      throw std::invalid_argument("Cannot open profile");
    QJsonParseError error;
    const auto doc = QJsonDocument::fromJson(file.readAll(), &error);
    if (!doc.isObject())
-      throw std::runtime_error("Expected JSON profile object: " +
-                               error.errorString().toStdString());
+      throw std::invalid_argument("Expected JSON profile object: " +
+                                  error.errorString().toStdString());
    return parseProfile(doc.object());
 }
 
@@ -35,18 +35,18 @@ Profile parseProfile(QJsonObject obj)
    {
       const auto value = obj.take(field).toDouble(-1);
       if (!std::isfinite(value) || value < 0 || (!allow_zero && value == 0))
-         throw std::runtime_error("Invalid or missing " + field.toStdString());
+         throw std::invalid_argument("Invalid or missing " + field.toStdString());
       return value;
    };
    const auto ratio = number("max_ratio"), deviation = number("max_deviation_m", true);
    const int budget = obj.take("budget").toInt();
    if (ratio > 1 || budget < 1 || budget > 10000)
-      throw std::runtime_error("Require max_ratio <= 1 and integer budget 1..10000");
+      throw std::invalid_argument("Require max_ratio <= 1 and integer budget 1..10000");
    const double maximum =
       obj.contains("max_tolerance_m") ? number("max_tolerance_m", true) : deviation;
    const double gap = obj.contains("gap_width_m") ? number("gap_width_m", true) : 0;
    if (!obj.isEmpty())
-      throw std::runtime_error("Unknown profile field: " + obj.keys().first().toStdString());
+      throw std::invalid_argument("Unknown profile field: " + obj.keys().first().toStdString());
    return {ratio, deviation, budget, maximum, gap};
 }
 } // namespace coverage

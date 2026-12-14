@@ -24,20 +24,30 @@ double ms(const QElapsedTimer &timer)
 
 struct Score
 {
-   double upper, ratio;
+   std::optional<double> upper;
+   double ratio;
    long long vertices;
-   bool ratio_ok, deviation_confirmed;
+   bool ratio_ok;
+   QJsonArray issues;
+   bool exceeded = false;
    bool accepted() const
    {
-      return ratio_ok && deviation_confirmed;
+      return ratio_ok && upper && issues.isEmpty();
    }
    QJsonObject json() const
    {
-      return {{"vertices", vertices},       {"ratio", ratio},
-              {"upper_m", upper},           {"coverage_valid", true},
-              {"features_valid", true},     {"parts_unchanged", true},
-              {"exterior_unchanged", true}, {"neighbors_unchanged", true},
-              {"ratio_ok", ratio_ok},       {"deviation_confirmed", deviation_confirmed},
+      return {{"deviation_issues", issues},
+              {"vertices", vertices},
+              {"ratio", ratio},
+              {"upper_m", upper ? QJsonValue(*upper) : QJsonValue::Null},
+              {"coverage_valid", true},
+              {"features_valid", true},
+              {"parts_unchanged", true},
+              {"exterior_unchanged", true},
+              {"neighbors_unchanged", true},
+              {"ratio_ok", ratio_ok},
+              {"deviation_status", upper ? "measured" : "skipped_ratio"},
+              {"deviation_confirmed", upper ? QJsonValue(issues.isEmpty()) : QJsonValue::Null},
               {"accepted", accepted()}};
    }
    bool better(const Score &other) const
@@ -46,12 +56,26 @@ struct Score
    }
 };
 
-Score evaluate(const Shape &source, const Shape &candidate, const Profile &profile,
-               std::stop_token stop)
+Score evaluate(const Layer &source, const Shape &candidate, const Profile &profile,
+               std::stop_token stop, bool skip_on_ratio = false)
 {
-   const auto upper = checkShape(source, candidate, stop);
-   const double ratio = double(candidate.vertices) / source.vertices;
-   return {upper, ratio, candidate.vertices, ratio <= profile.ratio, upper <= profile.deviation};
+   checkTopology(source.shape, candidate);
+   const double ratio = double(candidate.vertices) / source.shape.vertices;
+   if (skip_on_ratio && ratio > profile.ratio)
+      return {std::nullopt, ratio, candidate.vertices, false, {}};
+   const auto deviation = measureDeviation(source.shape, candidate, profile.deviation, stop);
+   QJsonArray issues;
+   bool exceeded = false;
+   for (const auto &issue : deviation.issues)
+   {
+      exceeded |= issue.lower > profile.deviation;
+      issues.append(
+         QJsonObject{{"id", QString::fromStdString(source.keys.at(issue.index))},
+                     {"lower_m", issue.lower},
+                     {"upper_m", issue.upper},
+                     {"reason", issue.lower > profile.deviation ? "exceeded" : "inconclusive"}});
+   }
+   return {deviation.upper, ratio, candidate.vertices, ratio <= profile.ratio, issues, exceeded};
 }
 
 Result process(const Request &request, const QString &path, QJsonObject &report,
@@ -67,7 +91,15 @@ Result process(const Request &request, const QString &path, QJsonObject &report,
    if (!check)
       report["selection"] = "Minimum symmetric continuous boundary upper bound among confirmed "
                             "trials, then fewer vertices, then first trial";
-   const auto profile = readProfile(request.profile);
+   Profile profile;
+   try
+   {
+      profile = readProfile(request.profile);
+   }
+   catch (const std::invalid_argument &error)
+   {
+      return {Status::InvalidInput, QString::fromUtf8(error.what())};
+   }
    report["profile"] = profile.json();
    auto read = [&](const QString &file, const QString &layer)
    {
@@ -84,14 +116,18 @@ Result process(const Request &request, const QString &path, QJsonObject &report,
    {
       report["check_file"] = request.check_file;
       report["check_layer"] = request.check_layer;
+      if (!QFileInfo(request.check_file).isFile())
+         throw std::runtime_error("Missing external candidate file");
       const auto external = read(request.check_file, request.check_layer);
       compareLayers(input, external, stop);
       report["attributes_ids_crs_verified"] = true;
-      const auto score = evaluate(input.shape, external.shape, profile, stop);
+      const auto score = evaluate(input, external.shape, profile, stop);
       report["evaluation"] = score.json();
+      if (!score.ratio_ok)
+         return {Status::NoMatch, "Vertex ratio exceeded. See evaluation."};
       if (!score.accepted())
-         return {Status::NoMatch,
-                 "External candidate did not meet ratio or confirm displacement. See evaluation."};
+         return {Status::NoMatch, score.exceeded ? "Displacement exceeded. See evaluation."
+                                                 : "Displacement inconclusive. See evaluation."};
       return {Status::Success, "External candidate verified"};
    }
    QElapsedTimer search;
@@ -102,7 +138,16 @@ Result process(const Request &request, const QString &path, QJsonObject &report,
    Geometry best;
    std::optional<Score> winner;
    int selection = -1;
-   int ratio_failures = 0, unconfirmed = 0, errors = 0;
+   // GEOS при нулевом допуске тоже может удалить вершины.
+   if (profile.ratio == 1)
+   {
+      winner = evaluate(input, input.shape, profile, stop);
+      auto selected = winner->json();
+      selected["candidate"] = "original";
+      selected["tolerance_m"] = QJsonValue::Null;
+      report["original"] = selected;
+   }
+   int ratio_failures = 0, exceeded = 0, inconclusive = 0, rejected = 0, errors = 0;
    const int count = profile.max_tolerance == 0 ? 1 : profile.budget;
    for (int i = 1; i <= count; ++i)
    {
@@ -115,12 +160,14 @@ Result process(const Request &request, const QString &path, QJsonObject &report,
       {
          auto geometry = simplify(ctx, input.geometries.get(), tolerance);
          const auto shape = inspect(ctx, geometry.get(), input.keys, profile.gap_width, stop);
-         const auto score = evaluate(input.shape, shape, profile, stop);
+         const auto score = evaluate(input, shape, profile, stop, true);
          record = score.json();
          if (!score.ratio_ok)
             ++ratio_failures;
-         if (!score.deviation_confirmed)
-            ++unconfirmed;
+         else if (score.exceeded)
+            ++exceeded;
+         else if (!score.issues.isEmpty())
+            ++inconclusive;
          if (score.accepted() && (!winner || score.better(*winner)))
          {
             best = std::move(geometry);
@@ -128,12 +175,24 @@ Result process(const Request &request, const QString &path, QJsonObject &report,
             selection = i - 1;
          }
       }
+      catch (const InvalidLayer &error)
+      {
+         ++rejected;
+         record["error"] = QString::fromUtf8(error.what());
+      }
       catch (const std::runtime_error &error)
       {
          ++errors;
-         record["accepted"] = false;
+         record["failure_kind"] = "internal_error";
          record["error"] = QString::fromUtf8(error.what());
       }
+      if (!record["accepted"].toBool())
+      {
+         record["accepted"] = false;
+         if (!record.contains("failure_kind"))
+            record["failure_kind"] = "candidate_rejected";
+      }
+      record["candidate"] = "simplified";
       record["tolerance_m"] = tolerance;
       record["ms"] = ms(timer);
       trials.append(record);
@@ -143,28 +202,37 @@ Result process(const Request &request, const QString &path, QJsonObject &report,
    report["search_ms"] = ms(search);
    report["trials"] = trials;
    report["runs"] = trials.size();
+   report["calculation_errors"] = errors;
+   if (errors == count)
+      return {Status::Error,
+              QString("Computation failed in all %1 trials. See trials for errors.").arg(count)};
    if (!winner)
-      return {Status::NoMatch, QString("No confirmed candidate in %1 runs. Ratio exceeded in %2, "
-                                       "deviation unconfirmed in %3, geometry/check errors in %4.")
-                                  .arg(count)
-                                  .arg(ratio_failures)
-                                  .arg(unconfirmed)
-                                  .arg(errors)};
-   report["selected"] = trials.at(selection);
+      return {Status::NoMatch,
+              QString("No confirmed candidate in %1 runs. Ratio exceeded in %2, "
+                      "displacement exceeded in %3, inconclusive in %4, invalid geometry in %5, "
+                      "computation errors in %6. See trials in report.json.")
+                 .arg(count)
+                 .arg(ratio_failures)
+                 .arg(exceeded)
+                 .arg(inconclusive)
+                 .arg(rejected)
+                 .arg(errors)};
+   report["selected"] = selection < 0 ? report.value("original") : trials.at(selection);
+   auto *chosen = best ? best.get() : input.geometries.get();
    checkStop(stop);
    try
    {
-      writeLayer(ctx, path.toStdString(), input, best.get(), stop);
+      writeLayer(ctx, path.toStdString(), input, chosen, stop);
       auto saved = read(path, request.layer);
       compareLayers(input, saved, stop);
-      const auto verified = evaluate(input.shape, saved.shape, profile, stop);
+      const auto verified = evaluate(input, saved.shape, profile, stop);
       if (!verified.accepted() || verified.upper != winner->upper ||
           verified.vertices != winner->vertices)
          throw std::runtime_error("Readback score changed");
       for (int i = 0; i < static_cast<int>(input.keys.size()); ++i)
       {
          checkStop(stop);
-         auto *a = GEOSGetGeometryN_r(ctx, best.get(), i),
+         auto *a = GEOSGetGeometryN_r(ctx, chosen, i),
               *b = GEOSGetGeometryN_r(ctx, saved.geometries.get(), i);
          if (GEOSEqualsIdentical_r(ctx, a, b) != 1)
             throw std::runtime_error("Geometry changed on disk at ID " + input.keys[i]);
@@ -180,7 +248,7 @@ Result process(const Request &request, const QString &path, QJsonObject &report,
                                .arg(input.keys.size())
                                .arg(input.shape.vertices)
                                .arg(winner->vertices)
-                               .arg(winner->upper, 0, 'g', 12)};
+                               .arg(*winner->upper, 0, 'g', 12)};
 }
 } // namespace
 
@@ -211,9 +279,35 @@ Result run(const Request &request, std::stop_token stop, const Progress &progres
    {
       return {Status::Cancelled, "Cancelled"};
    }
-   catch (const std::exception &error)
+   catch (const InvalidLayer &error)
    {
       result = {Status::InvalidInput, QString::fromUtf8(error.what())};
+      if (!request.check_file.isEmpty() && report["input_valid"].toBool())
+      {
+         report["failure_kind"] = "candidate_rejected";
+         report["evaluation"] = QJsonObject{{"accepted", false}, {"error", result.message}};
+      }
+   }
+   catch (const std::exception &error)
+   {
+      result = {Status::Error, QString::fromUtf8(error.what())};
+   }
+   if (!report.contains("failure_kind"))
+   {
+      switch (result.status)
+      {
+      case Status::InvalidInput:
+         report["failure_kind"] = "invalid_input";
+         break;
+      case Status::NoMatch:
+         report["failure_kind"] = "candidate_rejected";
+         break;
+      case Status::Error:
+         report["failure_kind"] = "internal_error";
+         break;
+      default:
+         report["failure_kind"] = QJsonValue::Null;
+      }
    }
    report["processing_ms"] = ms(timer);
    report["exit_code"] = static_cast<int>(result.status);

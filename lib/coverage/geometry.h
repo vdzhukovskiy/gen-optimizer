@@ -11,6 +11,11 @@
 
 namespace coverage
 {
+// Ошибки содержимого слоя отличаются от сбоев вычисления GEOS/GDAL.
+struct InvalidLayer : std::runtime_error
+{
+   using std::runtime_error::runtime_error;
+};
 struct Cancelled
 {
 };

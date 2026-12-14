@@ -36,25 +36,25 @@ bool sameValue(const OGRFeature &a, const OGRFeature &b, int i)
              x.Date.Minute == y.Date.Minute && x.Date.Second == y.Date.Second &&
              x.Date.TZFlag == y.Date.TZFlag;
    default:
-      throw std::runtime_error("Unsupported GeoPackage attribute type");
+      throw InvalidLayer("Unsupported GeoPackage attribute type");
    }
 }
 } // namespace
 void compareLayers(const Layer &input, const Layer &output, std::stop_token stop)
 {
    if (input.keys != output.keys)
-      throw std::runtime_error("ID set changed");
+      throw InvalidLayer("ID set changed");
    if (!input.layer->GetSpatialRef()->IsSame(output.layer->GetSpatialRef()))
-      throw std::runtime_error("CRS changed");
+      throw InvalidLayer("CRS changed");
    auto *a = input.layer->GetLayerDefn(), *b = output.layer->GetLayerDefn();
    if (a->GetFieldCount() != b->GetFieldCount() || a->GetGeomType() != b->GetGeomType())
-      throw std::runtime_error("Schema changed");
+      throw InvalidLayer("Schema changed");
    for (int i = 0; i < a->GetFieldCount(); ++i)
    {
       const auto *x = a->GetFieldDefn(i), *y = b->GetFieldDefn(i);
       if (std::strcmp(x->GetNameRef(), y->GetNameRef()) || x->GetType() != y->GetType() ||
           x->GetSubType() != y->GetSubType())
-         throw std::runtime_error("Field name or type changed: " + std::string(x->GetNameRef()));
+         throw InvalidLayer("Field name or type changed: " + std::string(x->GetNameRef()));
    }
    for (const auto &[id, row] : input.rows)
    {
@@ -62,11 +62,11 @@ void compareLayers(const Layer &input, const Layer &output, std::stop_token stop
       const auto &other = *output.rows.at(id);
       if (row->GetFID() != other.GetFID() ||
           row->GetGeometryRef()->getGeometryType() != other.GetGeometryRef()->getGeometryType())
-         throw std::runtime_error("FID or geometry type changed at ID " + id);
+         throw InvalidLayer("FID or geometry type changed at ID " + id);
       for (int i = 0; i < a->GetFieldCount(); ++i)
          if (!sameValue(*row, other, i))
-            throw std::runtime_error("Attribute changed at ID " + id + " field " +
-                                     a->GetFieldDefn(i)->GetNameRef());
+            throw InvalidLayer("Attribute changed at ID " + id + " field " +
+                               a->GetFieldDefn(i)->GetNameRef());
    }
 }
 

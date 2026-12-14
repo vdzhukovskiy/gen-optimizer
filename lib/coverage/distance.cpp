@@ -45,8 +45,47 @@ double witness(const Edge &source, double t, const Edge &target)
    return d;
 }
 
+// Выбор точки приблизительный. Доказательство превышения выполняется отдельно.
+struct Sample
+{
+   Edge edge{};
+   double t = 0, squared_distance = 0;
+};
+
+// Для любого X на CD и любого ненулевого вектора n
+// |P-X| >= (P-X)·n/|n| >= min((P-C)·n, (P-D)·n)/|n|.
+// Берём минимум по ВСЕМ целевым отрезкам. Даже неточный выбор n безопасен.
+double lowerBound(const Sample &sample, const Boundary &target, std::stop_token stop)
+{
+   if (sample.squared_distance == 0)
+      return 0;
+   const auto point = at(sample.edge, sample.t);
+   const auto x = coordinate(sample.edge, 0, Interval(sample.t));
+   const auto y = coordinate(sample.edge, 1, Interval(sample.t));
+   double lower = std::numeric_limits<double>::infinity();
+   for (const auto &edge : target)
+   {
+      checkStop(stop);
+      const auto q = at(edge, projection(point, edge));
+      const double dx = point[0] - q[0], dy = point[1] - q[1];
+      if (!std::isfinite(dx) || !std::isfinite(dy) || (dx == 0 && dy == 0))
+         return 0;
+      const auto norm = sqrt(square(Interval(dx)) + square(Interval(dy)));
+      if (!(norm.lower() > 0) || !std::isfinite(norm.upper()))
+         return 0;
+      for (const auto &end : edge)
+      {
+         const double value = (((x - end[0]) * dx + (y - end[1]) * dy) / norm).lower();
+         if (!(value > 0) || !std::isfinite(value))
+            return 0;
+         lower = std::min(lower, value);
+      }
+   }
+   return lower;
+}
+
 double bound(const Edge &edge, double lo, double hi, const Boundary &target, int depth,
-             int &remaining, std::stop_token stop)
+             int &remaining, Sample &sample, std::stop_token stop)
 {
    checkStop(stop);
    const auto a = at(edge, lo), b = at(edge, hi);
@@ -63,6 +102,10 @@ double bound(const Edge &edge, double lo, double hi, const Boundary &target, int
          chosen = &candidate;
       }
    }
+   if (near_a > sample.squared_distance)
+      sample = {edge, lo, near_a};
+   if (near_b > sample.squared_distance)
+      sample = {edge, hi, near_b};
    if (!chosen)
       throw std::runtime_error("Unconfirmed distance: no finite witness");
    const double upper = std::max(witness(edge, lo, *chosen), witness(edge, hi, *chosen));
@@ -72,12 +115,13 @@ double bound(const Edge &edge, double lo, double hi, const Boundary &target, int
       return upper;
    --remaining;
    const double mid = (lo + hi) * 0.5;
-   const double left = bound(edge, lo, mid, target, depth + 1, remaining, stop);
-   const double right = bound(edge, mid, hi, target, depth + 1, remaining, stop);
+   const double left = bound(edge, lo, mid, target, depth + 1, remaining, sample, stop);
+   const double right = bound(edge, mid, hi, target, depth + 1, remaining, sample, stop);
    return std::min(upper, std::max(left, right));
 }
 
-double directed(const Boundary &source, const Boundary &target, std::stop_token stop)
+double directed(const Boundary &source, const Boundary &target, Sample &sample,
+                std::stop_token stop)
 {
    std::set<Edge> identical(target.begin(), target.end());
    double maximum = 0;
@@ -87,30 +131,44 @@ double directed(const Boundary &source, const Boundary &target, std::stop_token 
       if (identical.contains(edge))
          continue;
       int remaining = 128;
-      maximum = std::max(maximum, bound(edge, 0, 1, target, 0, remaining, stop));
+      maximum = std::max(maximum, bound(edge, 0, 1, target, 0, remaining, sample, stop));
    }
    return maximum;
 }
 } // namespace
-double boundaryUpper(const Boundary &original, const Boundary &result, std::stop_token stop)
-{
-   if (original.empty() || result.empty())
-      throw std::runtime_error("Empty boundary");
-   return std::max(directed(original, result, stop), directed(result, original, stop));
-}
-double checkShape(const Shape &original, const Shape &result, std::stop_token stop)
+void checkTopology(const Shape &original, const Shape &result)
 {
    if (original.boundaries.size() != result.boundaries.size())
-      throw std::runtime_error("Feature count changed");
+      throw InvalidLayer("Feature count changed");
    if (original.parts != result.parts)
-      throw std::runtime_error("Polygon part count changed");
+      throw InvalidLayer("Polygon part count changed");
    if (original.exterior != result.exterior)
-      throw std::runtime_error("Exterior or gap changed");
+      throw InvalidLayer("Exterior or gap changed");
    if (original.neighbors != result.neighbors)
-      throw std::runtime_error("Shared-edge neighbors changed");
-   double upper = 0;
+      throw InvalidLayer("Shared-edge neighbors changed");
+}
+
+Deviation measureDeviation(const Shape &original, const Shape &result, double limit,
+                           std::stop_token stop)
+{
+   Deviation measured;
    for (size_t i = 0; i < original.boundaries.size(); ++i)
-      upper = std::max(upper, boundaryUpper(original.boundaries[i], result.boundaries[i], stop));
-   return upper;
+   {
+      checkStop(stop);
+      const auto &a = original.boundaries[i], &b = result.boundaries.at(i);
+      if (a.empty() || b.empty())
+         throw InvalidLayer("Empty boundary");
+      Sample ab, ba;
+      const auto upper = std::max(directed(a, b, ab, stop), directed(b, a, ba, stop));
+      measured.upper = std::max(measured.upper, upper);
+      if (upper > limit)
+      {
+         const double lower = std::max(lowerBound(ab, b, stop), lowerBound(ba, a, stop));
+         if (lower > upper)
+            throw std::runtime_error("Inconsistent distance bounds");
+         measured.issues.push_back({i, lower, upper});
+      }
+   }
+   return measured;
 }
 } // namespace coverage

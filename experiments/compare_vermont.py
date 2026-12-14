@@ -19,20 +19,33 @@ def timed(command, expected=(0,)):
     elapsed = (time.perf_counter() - start) * 1000
     if result.returncode not in expected:
         raise RuntimeError(f"{command}\n{result.stdout}\n{result.stderr}")
-    return elapsed, result.stdout
+    return elapsed, result.stdout, result.returncode
+
+
+def run_report(command, folder):
+    elapsed, _, code = timed(command, (0, 2, 3))
+    data = json.loads((folder / "report.json").read_text())
+    kind = data.get("failure_kind")
+    if (data.get("exit_code") != code or data.get("calculation_errors", 0) or
+            (code == 0 and kind is not None) or
+            (code != 0 and kind != "candidate_rejected")):
+        raise RuntimeError(f"{folder}: {kind}, exit {code}: {data.get('message')}")
+    return elapsed, data
 
 
 def qgis_trial(base, folder, tolerance):
     output = folder / "candidate.gpkg"
     folder.mkdir()
-    duration, _ = timed(QGIS + [
+    duration, _, _ = timed(QGIS + [
         "native:coveragesimplify", "--", f"INPUT={base[1]}|layername=districts",
         f"TOLERANCE={tolerance}", "PRESERVE_BOUNDARY=1", f"OUTPUT={output}",
     ])
     report = folder / "verification"
-    check, _ = timed(base + [report, "--check", output, "candidate"], (0, 3))
-    data = json.loads((report / "report.json").read_text())
-    return dict(data["evaluation"], accepted=data["exit_code"] == 0,
+    check, data = run_report(base + [report, "--check", output, "candidate"], report)
+    accepted = data["exit_code"] == 0
+    evaluation = data["evaluation"] if accepted else data.get("evaluation", {})
+    return dict(evaluation, accepted=accepted, failure_kind=data.get("failure_kind"),
+                message=data["message"],
                 tolerance_m=tolerance, qgis_ms=duration, check_ms=check)
 
 
@@ -50,12 +63,11 @@ def compare(base, folder, grid):
     fixed = qgis_series(base, folder / "fixed", [2000])
     sweep = qgis_series(base, folder / "grid", grid)
     output = folder / "publication"
-    elapsed, _ = timed(base + [output], (0, 3))
-    publication = json.loads((output / "report.json").read_text())
+    elapsed, publication = run_report(base + [output], output)
     publication["wall_ms"] = elapsed
     # Extra cross-check outside the timed interval: QGIS must open the published file.
     if publication["exit_code"] == 0:
-        _, text = timed(QGIS + [
+        _, text, _ = timed(QGIS + [
             "native:coveragevalidate", "--",
             f"INPUT={output / 'result.gpkg'}|layername=districts", "GAP_WIDTH=0",
         ])

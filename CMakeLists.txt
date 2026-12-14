@@ -39,3 +39,7 @@ if(GEN_OPTIMIZER_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
 endif()
+
+# Standalone reference sweep, built only on explicit request.
+add_executable(coverage-grid EXCLUDE_FROM_ALL experiments/coverage_grid.cpp)
+target_link_libraries(coverage-grid PRIVATE coverage GDAL::GDAL GEOS::geos_c)

@@ -12,24 +12,24 @@ Layer readLayer(GEOSContextHandle_t ctx, const std::string &path, const std::str
    data.dataset.reset(static_cast<GDALDataset *>(
       GDALOpenEx(path.c_str(), GDAL_OF_VECTOR | GDAL_OF_READONLY, drivers, nullptr, nullptr)));
    if (!data.dataset)
-      throw std::runtime_error("Cannot open input GeoPackage: " + path);
+      throw InvalidLayer("Cannot open input GeoPackage: " + path);
    data.layer = data.dataset->GetLayerByName(name.c_str());
    if (!data.layer || name != data.layer->GetName())
-      throw std::runtime_error("Missing layer: " + name);
+      throw InvalidLayer("Missing layer: " + name);
    auto *srs = data.layer->GetSpatialRef();
    if (!srs || !srs->IsProjected() || srs->GetLinearUnits() != 1.0 ||
        srs->Validate() != OGRERR_NONE)
-      throw std::runtime_error("Expected projected CRS in metres");
+      throw InvalidLayer("Expected projected CRS in metres");
    auto *def = data.layer->GetLayerDefn();
    const auto type = def->GetGeomType();
    if (type != wkbPolygon && type != wkbMultiPolygon && type != wkbUnknown)
-      throw std::runtime_error("Expected 2D Polygon or MultiPolygon layer");
+      throw InvalidLayer("Expected 2D Polygon or MultiPolygon layer");
    const int index = def->GetFieldIndex(key.c_str());
    if (index < 0 || key != def->GetFieldDefn(index)->GetNameRef())
-      throw std::runtime_error("Missing ID field: " + key);
+      throw InvalidLayer("Missing ID field: " + key);
    const auto field = def->GetFieldDefn(index)->GetType();
    if (field != OFTInteger && field != OFTInteger64 && field != OFTString)
-      throw std::runtime_error("ID must be integer or text");
+      throw InvalidLayer("ID must be integer or text");
    data.layer->ResetReading();
    while (true)
    {
@@ -39,23 +39,23 @@ Layer readLayer(GEOSContextHandle_t ctx, const std::string &path, const std::str
       if (!feature)
       {
          if (CPLGetLastErrorType() >= CE_Failure)
-            throw std::runtime_error(CPLGetLastErrorMsg());
+            throw InvalidLayer(CPLGetLastErrorMsg());
          break;
       }
       const std::string id =
          feature->IsFieldSetAndNotNull(index) ? feature->GetFieldAsString(index) : "";
       if (QString::fromStdString(id).trimmed().isEmpty())
-         throw std::runtime_error("Missing ID at FID " + std::to_string(feature->GetFID()));
+         throw InvalidLayer("Missing ID at FID " + std::to_string(feature->GetFID()));
       const auto *geom = feature->GetGeometryRef();
       if (!geom || geom->IsEmpty() ||
           (geom->getGeometryType() != wkbPolygon && geom->getGeometryType() != wkbMultiPolygon) ||
           (type != wkbUnknown && type != geom->getGeometryType()))
-         throw std::runtime_error("Empty or unexpected geometry at ID " + id);
+         throw InvalidLayer("Empty or unexpected geometry at ID " + id);
       if (!data.rows.emplace(id, std::move(feature)).second)
-         throw std::runtime_error("Duplicate ID " + id);
+         throw InvalidLayer("Duplicate ID " + id);
    }
    if (data.rows.empty())
-      throw std::runtime_error("Layer is empty");
+      throw InvalidLayer("Layer is empty");
    OGRGeometryCollection collection;
    for (const auto &[id, row] : data.rows)
    {
@@ -70,6 +70,8 @@ Layer readLayer(GEOSContextHandle_t ctx, const std::string &path, const std::str
    if (collection.exportToWkb(wkbNDR, wkb.data()) != OGRERR_NONE)
       throw std::runtime_error("Cannot encode layer");
    data.geometries = Geometry(GEOSGeomFromWKB_buf_r(ctx, wkb.data(), wkb.size()), Destroy{ctx});
+   if (!data.geometries)
+      throw InvalidLayer("Cannot decode layer geometry");
    data.shape = inspect(ctx, data.geometries.get(), data.keys, gap, stop);
    return data;
 }
