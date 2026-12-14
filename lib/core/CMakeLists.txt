@@ -1,8 +1,3 @@
-set(CMAKE_AUTOMOC ON)
-set(CMAKE_AUTOUIC ON)
-set(CMAKE_AUTORCC ON)
-
-
 add_library(core STATIC
     include/core/session.h
     include/core/map_data.h

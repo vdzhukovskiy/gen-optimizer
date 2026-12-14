@@ -11,16 +11,13 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# Static by default, but let a parent project override via BUILD_SHARED_LIBS
-if(NOT DEFINED BUILD_SHARED_LIBS)
-    set(BUILD_SHARED_LIBS OFF)
-endif()
-
 # Needed if this static lib is ever linked into a shared library downstream
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 # --- Dependencies ----------------------------------------------------
-find_package(GDAL REQUIRED)
+if(NOT TARGET GDAL::GDAL)
+    find_package(GDAL REQUIRED)
+endif()
 
 # --- Library ---------------------------------------------------------
 add_library(geometry-importer STATIC
@@ -52,11 +49,4 @@ if(MSVC)
     target_compile_options(geometry-importer PRIVATE /W4 /permissive-)
 else()
     target_compile_options(geometry-importer PRIVATE -Wall -Wextra -Wpedantic)
-endif()
-
-# --- Tests (opt-in) --------------------------------------------------
-option(GEOMETRY_IMPORTER_BUILD_TESTS "Build geometry-importer tests" OFF)
-if(GEOMETRY_IMPORTER_BUILD_TESTS)
-    enable_testing()
-    add_subdirectory(tests)
 endif()

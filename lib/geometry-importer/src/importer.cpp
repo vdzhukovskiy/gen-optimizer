@@ -16,16 +16,6 @@ namespace gi
 namespace
 {
 
-// RAII для OGRFeature — защищает от утечки при исключении в translateGeometry.
-struct FeatureDeleter
-{
-   void operator()(OGRFeature* f) const noexcept
-   {
-      if (f) OGRFeature::DestroyFeature(f);
-   }
-};
-using UniqueFeature = std::unique_ptr<OGRFeature, FeatureDeleter>;
-
 Crs extractCrs(const OGRSpatialReference* srs)
 {
    Crs out;
@@ -133,7 +123,7 @@ std::vector<Feature> Importer::readLayer(std::string_view name) const
 
    while (true)
    {
-      UniqueFeature raw(layer->GetNextFeature());
+      OGRFeatureUniquePtr raw(layer->GetNextFeature());
       if (!raw)
          break;
 

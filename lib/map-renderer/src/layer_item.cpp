@@ -1,8 +1,8 @@
 #include "map-renderer/layer_item.h"
 
 #include <QPainter>
-#include <QStyleOptionGraphicsItem>
 #include <type_traits>
+#include <utility>
 
 namespace mr
 {
@@ -23,23 +23,15 @@ void appendLineString(QPainterPath &path, const MapTransform &t, const gi::LineS
       path.lineTo(t.toScene(ls[i]));
 }
 
-void appendRing(QPainterPath &path, const MapTransform &t, const gi::LinearRing &ring)
-{
-   if (ring.empty())
-      return;
-   path.moveTo(t.toScene(ring.front()));
-   for (std::size_t i = 1; i < ring.size(); ++i)
-      path.lineTo(t.toScene(ring[i]));
-   path.closeSubpath();
-}
-
 void appendPolygon(QPainterPath &path, const MapTransform &t, const gi::Polygon &poly)
 {
-   if (poly.empty())
-      return;
-   appendRing(path, t, poly.front());
-   for (std::size_t i = 1; i < poly.size(); ++i)
-      appendRing(path, t, poly[i]);
+   for (const auto &ring : poly)
+   {
+      if (ring.empty())
+         continue;
+      appendLineString(path, t, ring);
+      path.closeSubpath();
+   }
 }
 
 QPainterPath buildPath(const gi::Geometry &g, const MapTransform &t)
@@ -71,22 +63,23 @@ QPainterPath buildPath(const gi::Geometry &g, const MapTransform &t)
 
 } // namespace
 
-LayerItem::LayerItem(std::vector<gi::Feature> features, MapTransform transform,
+LayerItem::LayerItem(const std::vector<gi::Feature> &features, const MapTransform &transform,
                      LayerStyle style, QGraphicsItem *parent)
-    : QGraphicsItem(parent),
-      features_(std::move(features)),
-      transform_(transform),
-      style_(style)
+    : QGraphicsItem(parent), style_(style)
 {
    setZValue(style_.z_value);
-   rebuild();
-}
-
-void LayerItem::setStyle(LayerStyle style)
-{
-   style_ = style;
-   setZValue(style_.z_value);
-   update();
+   paths_.reserve(features.size());
+   for (const auto &feature : features)
+   {
+      auto path = buildPath(feature.geometry, transform);
+      if (path.isEmpty())
+         continue;
+      const auto rect = path.boundingRect();
+      bounds_ = paths_.empty() ? rect : bounds_.united(rect);
+      paths_.push_back(std::move(path));
+   }
+   if (!paths_.empty())
+      bounds_.adjust(-2, -2, 2, 2);
 }
 
 void LayerItem::paint(QPainter *p, const QStyleOptionGraphicsItem *, QWidget *)
@@ -97,43 +90,6 @@ void LayerItem::paint(QPainter *p, const QStyleOptionGraphicsItem *, QWidget *)
 
    for (const auto &path : paths_)
       p->drawPath(path);
-}
-
-void LayerItem::setFeatures(std::vector<gi::Feature> features)
-{
-   prepareGeometryChange();
-   features_ = std::move(features);
-   rebuild();
-   update();
-}
-
-void LayerItem::setTransform(MapTransform transform)
-{
-   prepareGeometryChange();
-   transform_ = transform;
-   rebuild();
-   update();
-}
-
-void LayerItem::rebuild()
-{
-   paths_.clear();
-   paths_.reserve(features_.size());
-
-   QRectF total;
-   bool first = true;
-
-   for (const auto &f : features_)
-   {
-      QPainterPath p = buildPath(f.geometry, transform_);
-      if (p.isEmpty())
-         continue;
-      total = first ? p.boundingRect() : total.united(p.boundingRect());
-      first = false;
-      paths_.push_back(std::move(p));
-   }
-
-   bounds_ = first ? QRectF{} : total.adjusted(-2, -2, 2, 2);
 }
 
 QRectF LayerItem::boundingRect() const

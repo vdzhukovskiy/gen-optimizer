@@ -25,11 +25,7 @@ LineString toLineString(const OGRLineString &ls)
 
 LinearRing toRing(const OGRLinearRing &ring)
 {
-   LinearRing out;
-   const int n = ring.getNumPoints();
-   out.reserve(static_cast<std::size_t>(n));
-   for (int i = 0; i < n; ++i)
-      out.push_back(Point{ring.getX(i), ring.getY(i)});
+   LinearRing out = toLineString(ring);
    // Shapefile rings are already closed, but be defensive.
    if (!out.empty() && (out.front().x != out.back().x || out.front().y != out.back().y))
       out.push_back(out.front());
@@ -39,10 +35,10 @@ LinearRing toRing(const OGRLinearRing &ring)
 Polygon toPolygon(const OGRPolygon &poly)
 {
    Polygon out;
-   if (const OGRLinearRing *ext = poly.getExteriorRing())
-      out.push_back(toRing(*ext));
    const int n = poly.getNumInteriorRings();
    out.reserve(static_cast<std::size_t>(n) + 1);
+   if (const OGRLinearRing *ext = poly.getExteriorRing())
+      out.push_back(toRing(*ext));
    for (int i = 0; i < n; ++i)
       out.push_back(toRing(*poly.getInteriorRing(i)));
    return out;
@@ -52,8 +48,8 @@ MultiPoint toMultiPoint(const OGRMultiPoint &mp)
 {
    MultiPoint out;
    out.points.reserve(static_cast<std::size_t>(mp.getNumGeometries()));
-   for (int i = 0; i < mp.getNumGeometries(); ++i)
-      out.points.push_back(toPoint(*mp.getGeometryRef(i)->toPoint()));
+   for (const auto *part : mp)
+      out.points.push_back(toPoint(*part));
    return out;
 }
 
@@ -61,8 +57,8 @@ MultiLine toMultiLine(const OGRMultiLineString &ml)
 {
    MultiLine out;
    out.lines.reserve(static_cast<std::size_t>(ml.getNumGeometries()));
-   for (int i = 0; i < ml.getNumGeometries(); ++i)
-      out.lines.push_back(toLineString(*ml.getGeometryRef(i)->toLineString()));
+   for (const auto *part : ml)
+      out.lines.push_back(toLineString(*part));
    return out;
 }
 
@@ -70,8 +66,8 @@ MultiPolygon toMultiPolygon(const OGRMultiPolygon &mp)
 {
    MultiPolygon out;
    out.polys.reserve(static_cast<std::size_t>(mp.getNumGeometries()));
-   for (int i = 0; i < mp.getNumGeometries(); ++i)
-      out.polys.push_back(toPolygon(*mp.getGeometryRef(i)->toPolygon()));
+   for (const auto *part : mp)
+      out.polys.push_back(toPolygon(*part));
    return out;
 }
 

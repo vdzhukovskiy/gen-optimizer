@@ -3,6 +3,7 @@
 #include "app/panels/data_panel.h"
 #include "app/panels/algorithm_panel.h"
 #include "app/panels/status_panel.h"
+#include "app/panels/publication_dialog.h"
 
 #include "map-renderer/layer_item.h"
 #include "map-renderer/map_transform.h"
@@ -118,6 +119,13 @@ void MainWindow::buildUi()
    auto* navigation = addToolBar(tr("Map navigation"));
    navigation->setMovable(false);
    navigation->addAction(fit_action);
+   auto *publish = navigation->addAction(tr("Publish boundaries…"));
+   publish->setObjectName(QStringLiteral("publishBoundariesAction"));
+   connect(publish, &QAction::triggered, this, [this]
+   {
+      PublicationDialog dialog(this);
+      dialog.exec();
+   });
    auto* open_scenario = navigation->addAction(tr("Open scenario…"));
    open_scenario->setObjectName(QStringLiteral("openScenarioAction"));
    connect(open_scenario, &QAction::triggered, this, [this] {
